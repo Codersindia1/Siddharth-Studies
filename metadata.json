@@ -1,0 +1,6 @@
+{
+  "name": "Siddharth Studies",
+  "description": "Siddharth Studies — Your Free Library. Your Smarter Future. Free 3D educational PDF library for Next Toppers papers, CBSE sample papers, previous year papers, practice papers, question banks, and chapter-wise notes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

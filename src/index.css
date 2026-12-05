@@ -1,0 +1,62 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Outfit', system-ui, -apple-system, sans-serif;
+    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    background-color: #060913;
+    color: #f1f5f9;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+/* Custom utility styles for glass surfaces and subtle 3D card depth */
+.surface-glass {
+  background: rgba(13, 19, 36, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.surface-glass-interactive {
+  background: rgba(13, 19, 36, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1),
+              border-color 220ms cubic-bezier(0.16, 1, 0.3, 1),
+              box-shadow 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.surface-glass-interactive:hover {
+  border-color: rgba(96, 165, 250, 0.42);
+  box-shadow: 0 20px 44px -18px rgba(37, 99, 235, 0.28),
+              0 10px 24px -12px rgba(124, 58, 237, 0.22);
+}
+
+.text-balance {
+  text-wrap: balance;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .surface-glass-interactive {
+    transition: none;
+  }
+}
