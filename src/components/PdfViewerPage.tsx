@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import type { PdfDocumentMeta } from '../types/library';
 import { getDocumentBlob } from '../storage/indexedDb';
-import { formatBytes, getRelatedDocuments } from '../utils/libraryLogic';
+import { formatBytes, getRelatedDocuments, resolveExternalPdfUrls } from '../utils/libraryLogic';
 import { ResourceCard } from './ResourceCard';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -42,21 +42,31 @@ export function PdfViewerPage({
   const [isExpanded, setIsExpanded] = useState(false);
 
   const pagesContainerRef = useRef<HTMLDivElement | null>(null);
+  const externalUrls = doc.externalUrl ? resolveExternalPdfUrls(doc.externalUrl) : null;
 
   useEffect(() => {
     let active = true;
     let currentUrl: string | null = null;
+
+    if (doc.externalUrl) {
+      setLoadingBlob(false);
+      setRenderError(null);
+      setBlobUrl(null);
+      setPdfBytes(null);
+      setNumPages(doc.pageCount ?? 0);
+      return;
+    }
 
     setLoadingBlob(true);
     setRenderError(null);
     setBlobUrl(null);
     setPdfBytes(null);
 
-    getDocumentBlob(doc.id)
+    getDocumentBlob(doc.id, doc.staticPdfUrl)
       .then(async (blob) => {
         if (!active) return;
         if (!blob) {
-          setRenderError('PDF binary could not be found in local IndexedDB storage.');
+          setRenderError('PDF binary could not be found.');
           setLoadingBlob(false);
           return;
         }
@@ -79,9 +89,10 @@ export function PdfViewerPage({
         URL.revokeObjectURL(currentUrl);
       }
     };
-  }, [doc.id]);
+  }, [doc.id, doc.staticPdfUrl, doc.externalUrl, doc.pageCount]);
 
   useEffect(() => {
+    if (doc.externalUrl) return;
     const container = pagesContainerRef.current;
     if (!pdfBytes || !container) return;
 
@@ -257,8 +268,17 @@ export function PdfViewerPage({
               <span data-testid="viewer-download-count">
                 {doc.downloads.toLocaleString()} downloads
               </span>
-              <span aria-hidden="true">·</span>
-              <span>{formatBytes(doc.fileSize)}</span>
+              {doc.fileSize > 0 ? (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{formatBytes(doc.fileSize)}</span>
+                </>
+              ) : externalUrls ? (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{externalUrls.isGoogleDrive ? 'Google Drive PDF' : 'External PDF'}</span>
+                </>
+              ) : null}
               {numPages > 0 ? (
                 <>
                   <span aria-hidden="true">·</span>
@@ -291,38 +311,52 @@ export function PdfViewerPage({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center rounded-lg border border-slate-700 bg-slate-800/80">
-              <button
-                type="button"
-                onClick={() => setZoom((z) => Math.max(0.65, Number((z - 0.15).toFixed(2))))}
-                aria-label="Zoom out PDF"
-                className="px-2.5 py-1.5 text-slate-200 hover:text-white"
-              >
-                <ZoomOut className="h-3.5 w-3.5" />
-              </button>
-              <span className="px-2 font-mono text-xs text-slate-300 tabular-nums">
-                {Math.round(zoom * 100)}%
-              </span>
-              <button
-                type="button"
-                onClick={() => setZoom((z) => Math.min(1.8, Number((z + 0.15).toFixed(2))))}
-                aria-label="Zoom in PDF"
-                className="px-2.5 py-1.5 text-slate-200 hover:text-white"
-              >
-                <ZoomIn className="h-3.5 w-3.5" />
-              </button>
-            </div>
+            {!externalUrls && (
+              <div className="flex items-center rounded-lg border border-slate-700 bg-slate-800/80">
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => Math.max(0.65, Number((z - 0.15).toFixed(2))))}
+                  aria-label="Zoom out PDF"
+                  className="px-2.5 py-1.5 text-slate-200 hover:text-white"
+                >
+                  <ZoomOut className="h-3.5 w-3.5" />
+                </button>
+                <span className="px-2 font-mono text-xs text-slate-300 tabular-nums">
+                  {Math.round(zoom * 100)}%
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => Math.min(1.8, Number((z + 0.15).toFixed(2))))}
+                  aria-label="Zoom in PDF"
+                  className="px-2.5 py-1.5 text-slate-200 hover:text-white"
+                >
+                  <ZoomIn className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
 
-            {blobUrl && (
+            {externalUrls ? (
               <a
-                href={blobUrl}
+                href={externalUrls.openUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-blue-500/60 hover:text-white transition-colors"
               >
                 <ExternalLink className="h-3.5 w-3.5" />
-                Open Raw PDF
+                {externalUrls.isGoogleDrive ? 'Open in Drive' : 'Open PDF Link'}
               </a>
+            ) : (
+              blobUrl && (
+                <a
+                  href={blobUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-blue-500/60 hover:text-white transition-colors"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  Open Raw PDF
+                </a>
+              )
             )}
             <button
               type="button"
@@ -349,34 +383,46 @@ export function PdfViewerPage({
             isExpanded ? 'flex-1' : 'h-[540px] sm:h-[680px]'
           }`}
         >
-          {loadingBlob && (
-            <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
-              <div className="h-8 w-8 animate-spin rounded-full border-2 border-blue-500 border-t-transparent" />
-              <p className="text-sm text-slate-300">Loading PDF preview from IndexedDB...</p>
-            </div>
-          )}
-
-          {!loadingBlob && renderError && (
-            <div className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center">
-              <p className="text-sm font-medium text-rose-300">{renderError}</p>
-              {blobUrl && (
-                <button
-                  type="button"
-                  onClick={() => onDownload(doc)}
-                  className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white"
-                >
-                  <Download className="h-4 w-4" />
-                  Download PDF Instead
-                </button>
+          {externalUrls ? (
+            <iframe
+              src={externalUrls.previewUrl}
+              title={doc.title}
+              allow="autoplay"
+              data-testid="pdf-drive-iframe"
+              className="h-full w-full rounded-lg border border-slate-700/70 bg-white"
+            />
+          ) : (
+            <>
+              {loadingBlob && (
+                <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+                  <div className="h-8 w-8 animate-spin rounded-full border-2 border-blue-500 border-t-transparent" />
+                  <p className="text-sm text-slate-300">Loading PDF preview...</p>
+                </div>
               )}
-            </div>
-          )}
 
-          <div
-            ref={pagesContainerRef}
-            data-testid="pdf-canvas-pages"
-            className={loadingBlob || renderError ? 'hidden' : 'w-full'}
-          />
+              {!loadingBlob && renderError && (
+                <div className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center">
+                  <p className="text-sm font-medium text-rose-300">{renderError}</p>
+                  {blobUrl && (
+                    <button
+                      type="button"
+                      onClick={() => onDownload(doc)}
+                      className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white"
+                    >
+                      <Download className="h-4 w-4" />
+                      Download PDF Instead
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div
+                ref={pagesContainerRef}
+                data-testid="pdf-canvas-pages"
+                className={loadingBlob || renderError ? 'hidden' : 'w-full'}
+              />
+            </>
+          )}
         </div>
       </section>
 

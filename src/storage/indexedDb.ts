@@ -1,4 +1,5 @@
 import type { PdfDocumentMeta } from '../types/library';
+import { mergeLibraryDocuments, normalizeManifestEntries } from '../utils/libraryLogic';
 import { buildSeedDocuments } from './seedLibrary';
 
 const DB_NAME = 'siddharth_studies_library_db';
@@ -111,23 +112,74 @@ async function ensureSeeded(db: IDBDatabase): Promise<void> {
   });
 }
 
+async function getStaticDownloadDeltas(db: IDBDatabase): Promise<Record<string, number>> {
+  return new Promise((resolve) => {
+    const tx = db.transaction(STORE_SETTINGS, 'readonly');
+    const store = tx.objectStore(STORE_SETTINGS);
+    const req = store.get('static_downloads_map');
+    req.onsuccess = () => {
+      const raw = (req.result as SettingRow | undefined)?.value;
+      if (!raw) {
+        resolve({});
+        return;
+      }
+      try {
+        const parsed = JSON.parse(raw);
+        resolve(parsed && typeof parsed === 'object' ? (parsed as Record<string, number>) : {});
+      } catch {
+        resolve({});
+      }
+    };
+    req.onerror = () => resolve({});
+  });
+}
+
+async function fetchStaticManifestDocs(): Promise<PdfDocumentMeta[]> {
+  if (typeof fetch === 'undefined') return [];
+  try {
+    const res = await fetch('/pdfs/manifest.json', { cache: 'no-cache' });
+    if (!res.ok) return [];
+    const data: unknown = await res.json();
+    return normalizeManifestEntries(data);
+  } catch {
+    return [];
+  }
+}
+
 export async function getAllDocumentsMeta(): Promise<PdfDocumentMeta[]> {
   const db = await openDb();
   await ensureSeeded(db);
 
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_DOCS, 'readonly');
-    const store = tx.objectStore(STORE_DOCS);
-    const req = store.getAll();
-    req.onsuccess = () => {
-      const rows = (req.result as StoredDocumentRow[]) ?? [];
-      resolve(rows.map((row) => row.meta));
-    };
-    req.onerror = () => reject(req.error ?? new Error('Failed to load documents.'));
-  });
+  const [localDocs, staticDocs, staticDeltas] = await Promise.all([
+    new Promise<PdfDocumentMeta[]>((resolve, reject) => {
+      const tx = db.transaction(STORE_DOCS, 'readonly');
+      const store = tx.objectStore(STORE_DOCS);
+      const req = store.getAll();
+      req.onsuccess = () => {
+        const rows = (req.result as StoredDocumentRow[]) ?? [];
+        resolve(rows.map((row) => row.meta));
+      };
+      req.onerror = () => reject(req.error ?? new Error('Failed to load documents.'));
+    }),
+    fetchStaticManifestDocs(),
+    getStaticDownloadDeltas(db),
+  ]);
+
+  return mergeLibraryDocuments(localDocs, staticDocs, staticDeltas);
 }
 
-export async function getDocumentBlob(id: string): Promise<Blob | null> {
+export async function getDocumentBlob(id: string, staticPdfUrl?: string): Promise<Blob | null> {
+  if (staticPdfUrl) {
+    const res = await fetch(staticPdfUrl);
+    if (!res.ok) {
+      throw new Error(`Unable to fetch PDF from ${staticPdfUrl} (HTTP ${res.status}).`);
+    }
+    const rawBlob = await res.blob();
+    return rawBlob.type === 'application/pdf'
+      ? rawBlob
+      : new Blob([rawBlob], { type: 'application/pdf' });
+  }
+
   const db = await openDb();
   await ensureSeeded(db);
 
@@ -153,10 +205,10 @@ export async function getDocumentBlob(id: string): Promise<Blob | null> {
 
 export async function saveNewDocument(
   meta: PdfDocumentMeta,
-  file: File
+  file: File | null
 ): Promise<PdfDocumentMeta> {
   const db = await openDb();
-  const pdfBuffer = await file.arrayBuffer();
+  const pdfBuffer = file ? await file.arrayBuffer() : new ArrayBuffer(0);
 
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_DOCS, 'readwrite');
@@ -204,8 +256,33 @@ export async function updateDocumentMeta(
   });
 }
 
-export async function incrementDocumentDownloads(id: string): Promise<PdfDocumentMeta | null> {
+export async function incrementDocumentDownloads(
+  id: string,
+  fallbackMeta?: PdfDocumentMeta
+): Promise<PdfDocumentMeta | null> {
   const db = await openDb();
+
+  if (fallbackMeta?.isStaticManifest) {
+    const deltas = await getStaticDownloadDeltas(db);
+    const nextDeltas = {
+      ...deltas,
+      [id]: (deltas[id] ?? 0) + 1,
+    };
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_SETTINGS, 'readwrite');
+      const store = tx.objectStore(STORE_SETTINGS);
+      store.put({
+        key: 'static_downloads_map',
+        value: JSON.stringify(nextDeltas),
+      } satisfies SettingRow);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error('Failed to increment download counter.'));
+    });
+    return {
+      ...fallbackMeta,
+      downloads: fallbackMeta.downloads + 1,
+    };
+  }
 
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_DOCS, 'readwrite');

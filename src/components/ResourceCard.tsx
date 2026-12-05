@@ -78,7 +78,12 @@ export function ResourceCard({ doc, onOpen, onDownload }: ResourceCardProps) {
               {doc.subCategory ? `${doc.category} · ${doc.subCategory}` : doc.category}
             </span>
             <span className="font-mono tabular-nums shrink-0">
-              {doc.downloads.toLocaleString()} downloads · {formatBytes(doc.fileSize)}
+              {doc.downloads.toLocaleString()} downloads
+              {doc.fileSize > 0
+                ? ` · ${formatBytes(doc.fileSize)}`
+                : doc.externalUrl
+                  ? ' · Drive PDF'
+                  : ''}
             </span>
           </div>
 

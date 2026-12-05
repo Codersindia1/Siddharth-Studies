@@ -66,6 +66,31 @@ export interface PdfDocumentMeta {
   createdAt: number;
   updatedAt: number;
   isSeeded?: boolean;
+  isStaticManifest?: boolean;
+  staticPdfUrl?: string;
+  externalUrl?: string;
+}
+
+export interface StaticPdfManifestEntry {
+  id?: string;
+  title: string;
+  description?: string;
+  classLevel?: ClassLevel;
+  subject?: string;
+  category?: PdfCategory;
+  subCategory?: string;
+  year?: string;
+  tags?: string[];
+  featured?: boolean;
+  downloads?: number;
+  fileName?: string;
+  pdfUrl?: string;
+  driveLink?: string;
+  externalUrl?: string;
+  fileSize?: number;
+  pageCount?: number;
+  thumbnailUrl?: string;
+  createdAt?: string | number;
 }
 
 export interface PdfDocumentRecord extends PdfDocumentMeta {
@@ -99,4 +124,6 @@ export interface DocumentFormInput {
   year: string;
   tagsRaw: string;
   featured: boolean;
+  sourceMode?: 'link' | 'file';
+  externalUrl?: string;
 }

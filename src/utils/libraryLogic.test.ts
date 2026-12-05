@@ -1,13 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildManifestEntrySnippet,
   computeLibraryStats,
+  extractGoogleDriveFileId,
   filterAndSortDocuments,
   formatBytes,
   getNextToppersDocuments,
   getPhysicsWallahDocuments,
   getRelatedDocuments,
+  mergeLibraryDocuments,
+  normalizeManifestEntries,
   normalizeTags,
+  resolveExternalPdfUrls,
   validateDocumentInput,
 } from './libraryLogic';
 import { createEducationalPdfBytes } from './pdfGenerator';
@@ -237,3 +242,93 @@ test('getNextToppersDocuments and getPhysicsWallahDocuments filter by category o
   assert.equal(pw[0].id, 'doc-pw-1');
   assert.equal(pw[1].id, 'doc-pw-2');
 });
+
+test('normalizeManifestEntries, mergeLibraryDocuments, and buildManifestEntrySnippet handle static PDFs', () => {
+  const normalized = normalizeManifestEntries([
+    {
+      id: 'nt-maths-10-sqp',
+      title: 'NEXT TOPPERS CLASS 10 MATHS SQP',
+      classLevel: '10',
+      subject: 'Mathematics',
+      category: 'Next Toppers Papers',
+      subCategory: 'Next Toppers Class 10 Sample Papers',
+      year: '2026',
+      tags: ['Next Toppers', 'Maths'],
+      featured: true,
+      fileName: 'nt class 10 maths.pdf',
+      downloads: 10,
+    },
+    { invalid: true },
+  ]);
+
+  assert.equal(normalized.length, 1);
+  assert.equal(normalized[0].staticPdfUrl, '/pdfs/nt%20class%2010%20maths.pdf');
+  assert.equal(normalized[0].isStaticManifest, true);
+  assert.equal(normalized[0].subCategory, 'Next Toppers Class 10 Sample Papers');
+
+  const merged = mergeLibraryDocuments(sampleDocs, normalized, {
+    'nt-maths-10-sqp': 5,
+  });
+  assert.equal(merged.length, 4);
+  assert.equal(merged[0].downloads, 15);
+
+  const snippet = buildManifestEntrySnippet(normalized[0]);
+  const parsed = JSON.parse(snippet);
+  assert.equal(parsed.title, 'NEXT TOPPERS CLASS 10 MATHS SQP');
+  assert.equal(parsed.subCategory, 'Next Toppers Class 10 Sample Papers');
+  assert.equal(parsed.fileName, 'nt class 10 maths.pdf');
+});
+
+test('extractGoogleDriveFileId, resolveExternalPdfUrls, and link validation support Google Drive links', () => {
+  const driveId = extractGoogleDriveFileId(
+    'https://drive.google.com/file/d/1AbCDefGhIjKlMnOpQrStUvWxYz123456/view?usp=sharing'
+  );
+  assert.equal(driveId, '1AbCDefGhIjKlMnOpQrStUvWxYz123456');
+
+  const resolved = resolveExternalPdfUrls(
+    'https://drive.google.com/open?id=1AbCDefGhIjKlMnOpQrStUvWxYz123456'
+  );
+  assert.equal(resolved.isGoogleDrive, true);
+  assert.equal(
+    resolved.previewUrl,
+    'https://drive.google.com/file/d/1AbCDefGhIjKlMnOpQrStUvWxYz123456/preview'
+  );
+  assert.equal(
+    resolved.downloadUrl,
+    'https://drive.google.com/uc?export=download&id=1AbCDefGhIjKlMnOpQrStUvWxYz123456'
+  );
+
+  const linkValid = validateDocumentInput(
+    {
+      title: 'NEXT TOPPERS CLASS 10 MATHS SQP',
+      description: 'Class 10 Maths SQP',
+      classLevel: '10',
+      subject: 'Mathematics',
+      category: 'Next Toppers Papers',
+      subCategory: 'Next Toppers Class 10 Sample Papers',
+      year: '2026',
+      tagsRaw: 'Maths, SQP',
+      featured: true,
+      sourceMode: 'link',
+      externalUrl: 'https://drive.google.com/file/d/1AbCDefGhIjKlMnOpQrStUvWxYz123456/view',
+    },
+    { requireFile: false, file: null }
+  );
+  assert.equal(linkValid, null);
+
+  const driveManifest = normalizeManifestEntries([
+    {
+      title: 'Drive Sample Paper',
+      driveLink: 'https://drive.google.com/file/d/1AbCDefGhIjKlMnOpQrStUvWxYz123456/view',
+      category: 'Next Toppers Papers',
+    },
+  ]);
+  assert.equal(driveManifest.length, 1);
+  assert.equal(driveManifest[0].staticPdfUrl, undefined);
+  assert.equal(
+    driveManifest[0].externalUrl,
+    'https://drive.google.com/file/d/1AbCDefGhIjKlMnOpQrStUvWxYz123456/view'
+  );
+});
+
+

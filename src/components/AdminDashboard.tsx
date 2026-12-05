@@ -2,11 +2,13 @@ import { useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  Copy,
   Edit3,
   Eye,
   EyeOff,
   FileUp,
   Info,
+  Link2,
   Lock,
   LogOut,
   RotateCcw,
@@ -35,6 +37,7 @@ import {
   verifyAdminPasscode,
 } from '../storage/indexedDb';
 import {
+  buildManifestEntrySnippet,
   computeLibraryStats,
   formatBytes,
   normalizeTags,
@@ -60,6 +63,8 @@ const INITIAL_FORM: DocumentFormInput = {
   year: '2026',
   tagsRaw: '',
   featured: false,
+  sourceMode: 'link',
+  externalUrl: '',
 };
 
 function readFileAsDataUrl(file: File): Promise<string> {
@@ -232,13 +237,15 @@ export function AdminDashboard({
 
     const resolvedSubject =
       form.subject === 'Other' && customSubject.trim() ? customSubject.trim() : form.subject;
+    const isLinkMode = (form.sourceMode ?? 'link') === 'link';
     const payloadInput: DocumentFormInput = {
       ...form,
       subject: resolvedSubject,
+      sourceMode: isLinkMode ? 'link' : 'file',
     };
 
     const validationError = validateDocumentInput(payloadInput, {
-      requireFile: true,
+      requireFile: !isLinkMode,
       file: selectedPdfFile,
     });
     if (validationError) {
@@ -246,11 +253,16 @@ export function AdminDashboard({
       return;
     }
 
-    if (!selectedPdfFile) return;
+    if (!isLinkMode && !selectedPdfFile) return;
 
     setUploading(true);
     try {
       const now = Date.now();
+      const safeTitleFileName = `${payloadInput.title
+        .trim()
+        .replace(/[^a-zA-Z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '') || 'study_material'}.pdf`;
+
       const newMeta: PdfDocumentMeta = {
         id: `pdf-${now}-${Math.random().toString(36).slice(2, 7)}`,
         title: payloadInput.title.trim(),
@@ -263,15 +275,16 @@ export function AdminDashboard({
         tags: normalizeTags(payloadInput.tagsRaw),
         featured: payloadInput.featured,
         downloads: 0,
-        fileName: selectedPdfFile.name,
-        fileSize: selectedPdfFile.size,
+        fileName: isLinkMode ? safeTitleFileName : selectedPdfFile!.name,
+        fileSize: isLinkMode ? 0 : selectedPdfFile!.size,
+        externalUrl: isLinkMode ? payloadInput.externalUrl?.trim() : undefined,
         thumbnailDataUrl,
         createdAt: now,
         updatedAt: now,
         isSeeded: false,
       };
 
-      await saveNewDocument(newMeta, selectedPdfFile);
+      await saveNewDocument(newMeta, isLinkMode ? null : selectedPdfFile);
       await onRefreshDocs();
 
       setForm(INITIAL_FORM);
@@ -279,9 +292,9 @@ export function AdminDashboard({
       setSelectedPdfFile(null);
       setThumbnailDataUrl(undefined);
       setThumbnailName(null);
-      setUploadSuccess(`"${newMeta.title}" has been uploaded and published to the library.`);
+      setUploadSuccess(`"${newMeta.title}" has been added and published to the library.`);
     } catch (err) {
-      setUploadError(err instanceof Error ? err.message : 'Failed to upload PDF.');
+      setUploadError(err instanceof Error ? err.message : 'Failed to publish PDF.');
     } finally {
       setUploading(false);
     }
@@ -300,6 +313,8 @@ export function AdminDashboard({
       year: doc.year,
       tagsRaw: doc.tags.join(', '),
       featured: doc.featured,
+      sourceMode: doc.externalUrl ? 'link' : 'file',
+      externalUrl: doc.externalUrl ?? '',
     });
     setEditCustomSubject(isKnownSubject ? '' : doc.subject);
     setEditPdfFile(null);
@@ -332,9 +347,12 @@ export function AdminDashboard({
         ? editCustomSubject.trim()
         : editForm.subject;
 
+    const isLinkEdit = Boolean(editForm.externalUrl?.trim()) && !editPdfFile;
+
     const payloadInput: DocumentFormInput = {
       ...editForm,
       subject: resolvedSubject,
+      sourceMode: isLinkEdit ? 'link' : 'file',
     };
 
     const validationError = validateDocumentInput(payloadInput, {
@@ -362,6 +380,7 @@ export function AdminDashboard({
           tags: normalizeTags(payloadInput.tagsRaw),
           featured: payloadInput.featured,
           thumbnailDataUrl: editThumbnailUrl,
+          externalUrl: editPdfFile ? undefined : payloadInput.externalUrl?.trim() || undefined,
           ...(editPdfFile
             ? {
                 fileName: editPdfFile.name,
@@ -410,6 +429,23 @@ export function AdminDashboard({
     setActionMessage('Starter sample papers restored.');
   };
 
+  const handleCopyManifestJson = async (doc: PdfDocumentMeta) => {
+    const snippet = buildManifestEntrySnippet(doc);
+    const instruction = doc.externalUrl
+      ? `Copied JSON for "${doc.title}". Paste this into public/pdfs/manifest.json on GitHub and push—Netlify/Vercel will publish your Google Drive PDF live for everyone.`
+      : `Copied JSON for "${doc.title}". Upload "${doc.fileName}" to public/pdfs/ on GitHub and paste this into public/pdfs/manifest.json for Netlify/Vercel.`;
+    try {
+      await navigator.clipboard.writeText(snippet);
+      setActionMessage(instruction);
+    } catch {
+      setActionMessage(
+        doc.externalUrl
+          ? `Paste the Drive link JSON entry for "${doc.title}" into public/pdfs/manifest.json on GitHub.`
+          : `Add "${doc.fileName}" to public/pdfs/ on GitHub and update public/pdfs/manifest.json.`
+      );
+    }
+  };
+
   const filteredAdminDocs = [...documents]
     .sort((a, b) => b.createdAt - a.createdAt)
     .filter((doc) => {
@@ -433,7 +469,7 @@ export function AdminDashboard({
             Siddharth Studies — Admin Dashboard
           </h1>
           <p className="mt-1 text-sm text-slate-400">
-            Upload PDFs from your computer, update document details, and track local download stats.
+            Add Google Drive PDF links or upload files, organize categories, and export entries for Netlify/Vercel.
           </p>
         </div>
         <button
@@ -446,17 +482,24 @@ export function AdminDashboard({
         </button>
       </div>
 
-      {/* Honest IndexedDB Browser-Local Storage Notice */}
+      {/* Honest IndexedDB + Netlify/Vercel Static Publishing Notice */}
       <div
         role="note"
         className="mb-8 flex items-start gap-3 rounded-xl border border-blue-500/30 bg-blue-950/30 p-4 text-xs leading-relaxed text-blue-100"
       >
         <Info className="h-4 w-4 shrink-0 text-blue-400 mt-0.5" />
-        <div>
-          <span className="font-semibold text-white">Local Browser Storage (IndexedDB): </span>
-          Uploaded PDFs and download statistics are stored locally inside this browser&apos;s
-          IndexedDB database. Changes appear immediately on the public library in this browser, but
-          they do not automatically sync to other devices or external users without a hosted server.
+        <div className="space-y-1.5">
+          <p>
+            <span className="font-semibold text-white">Local Preview vs. Live Deployment: </span>
+            Entries added here save to this browser&apos;s IndexedDB immediately so you can preview them.
+          </p>
+          <p>
+            <span className="font-semibold text-white">Publish Drive Links Live on Netlify / Vercel: </span>
+            Add your Google Drive link below (set Drive sharing to <em>&ldquo;Anyone with the link&rdquo;</em>), click{' '}
+            <strong className="text-sky-200">Copy JSON</strong> on its row, and paste it into{' '}
+            <code className="text-sky-200">public/pdfs/manifest.json</code> in GitHub. Push to GitHub and Netlify/Vercel
+            updates live for every visitor without uploading any PDF files.
+          </p>
         </div>
       </div>
 
@@ -674,27 +717,76 @@ export function AdminDashboard({
               </div>
 
               <div>
-                <label htmlFor="upload-pdf-file" className="mb-1 block text-xs font-medium text-slate-300">
-                  PDF File (.pdf) *
-                </label>
-                <label
-                  htmlFor="upload-pdf-file"
-                  className="flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-slate-700 bg-slate-950/60 p-4 text-center hover:border-blue-500/70 transition-colors"
-                >
-                  <FileUp className="mb-1.5 h-5 w-5 text-blue-400" />
-                  <span className="text-xs font-medium text-slate-200">
-                    {selectedPdfFile
-                      ? `${selectedPdfFile.name} (${formatBytes(selectedPdfFile.size)})`
-                      : 'Click to select a PDF file from your computer'}
-                  </span>
-                  <input
-                    id="upload-pdf-file"
-                    type="file"
-                    accept="application/pdf,.pdf"
-                    onChange={(e) => setSelectedPdfFile(e.target.files?.[0] ?? null)}
-                    className="sr-only"
-                  />
-                </label>
+                <span className="mb-1.5 block text-xs font-medium text-slate-300">
+                  PDF Source *
+                </span>
+                <div className="mb-3 grid grid-cols-2 gap-2 rounded-lg border border-slate-800 bg-slate-950/80 p-1">
+                  <button
+                    type="button"
+                    onClick={() => setForm({ ...form, sourceMode: 'link' })}
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                      (form.sourceMode ?? 'link') === 'link'
+                        ? 'bg-blue-600 text-white'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <Link2 className="h-3.5 w-3.5" />
+                    Google Drive Link
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setForm({ ...form, sourceMode: 'file' })}
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                      form.sourceMode === 'file'
+                        ? 'bg-blue-600 text-white'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <FileUp className="h-3.5 w-3.5" />
+                    Upload PDF File
+                  </button>
+                </div>
+
+                {(form.sourceMode ?? 'link') === 'link' ? (
+                  <div>
+                    <label
+                      htmlFor="upload-external-url"
+                      className="mb-1 block text-xs font-medium text-slate-300"
+                    >
+                      Google Drive Share Link or PDF URL *
+                    </label>
+                    <input
+                      id="upload-external-url"
+                      type="url"
+                      value={form.externalUrl ?? ''}
+                      onChange={(e) => setForm({ ...form, externalUrl: e.target.value })}
+                      placeholder="https://drive.google.com/file/d/.../view?usp=sharing"
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950/90 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-blue-500 focus:outline-none"
+                    />
+                    <p className="mt-1.5 text-[11px] text-slate-400">
+                      Set Google Drive sharing to &ldquo;Anyone with the link&rdquo; so visitors can preview and download directly.
+                    </p>
+                  </div>
+                ) : (
+                  <label
+                    htmlFor="upload-pdf-file"
+                    className="flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-slate-700 bg-slate-950/60 p-4 text-center hover:border-blue-500/70 transition-colors"
+                  >
+                    <FileUp className="mb-1.5 h-5 w-5 text-blue-400" />
+                    <span className="text-xs font-medium text-slate-200">
+                      {selectedPdfFile
+                        ? `${selectedPdfFile.name} (${formatBytes(selectedPdfFile.size)})`
+                        : 'Click to select a PDF file from your computer'}
+                    </span>
+                    <input
+                      id="upload-pdf-file"
+                      type="file"
+                      accept="application/pdf,.pdf"
+                      onChange={(e) => setSelectedPdfFile(e.target.files?.[0] ?? null)}
+                      className="sr-only"
+                    />
+                  </label>
+                )}
               </div>
 
               <div>
@@ -850,16 +942,27 @@ export function AdminDashboard({
                             <span className="text-violet-300 font-medium">Featured</span>
                           </>
                         )}
+                        {doc.isStaticManifest && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-emerald-300 font-medium">Live GitHub PDF</span>
+                          </>
+                        )}
                       </div>
                       <h3 className="mt-1 truncate text-sm font-semibold text-white">
                         {doc.title}
                       </h3>
                       <p className="mt-0.5 text-xs text-slate-400 tabular-nums">
-                        {doc.downloads.toLocaleString()} downloads · {formatBytes(doc.fileSize)}
+                        {doc.downloads.toLocaleString()} downloads
+                        {doc.fileSize > 0
+                          ? ` · ${formatBytes(doc.fileSize)}`
+                          : doc.externalUrl
+                            ? ' · Google Drive'
+                            : ''}
                       </p>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-2">
+                    <div className="flex flex-wrap shrink-0 items-center gap-2">
                       <button
                         type="button"
                         onClick={() => onPreviewDoc(doc.id)}
@@ -870,44 +973,61 @@ export function AdminDashboard({
                         View
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => openEditModal(doc)}
-                        aria-label={`Edit ${doc.title}`}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:border-blue-500/60 hover:text-white"
-                      >
-                        <Edit3 className="h-3.5 w-3.5" />
-                        Edit
-                      </button>
-
-                      {deleteConfirmId === doc.id ? (
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => handleDelete(doc)}
-                            aria-label={`Confirm delete ${doc.title}`}
-                            className="rounded-lg bg-rose-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-500"
-                          >
-                            Confirm
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeleteConfirmId(null)}
-                            className="rounded-lg border border-slate-700 px-2 py-1.5 text-xs text-slate-300 hover:text-white"
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      ) : (
+                      {!doc.isSeeded && !doc.isStaticManifest && (
                         <button
                           type="button"
-                          onClick={() => setDeleteConfirmId(doc.id)}
-                          aria-label={`Delete ${doc.title}`}
-                          className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-950/30 px-2.5 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-900/50"
+                          onClick={() => handleCopyManifestJson(doc)}
+                          aria-label={`Copy GitHub JSON for ${doc.title}`}
+                          title="Copy JSON entry for public/pdfs/manifest.json"
+                          className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-950/40 px-2.5 py-1.5 text-xs font-medium text-sky-200 hover:border-sky-400 hover:text-white"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          Delete
+                          <Copy className="h-3.5 w-3.5" />
+                          Copy JSON
                         </button>
+                      )}
+
+                      {!doc.isStaticManifest && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(doc)}
+                            aria-label={`Edit ${doc.title}`}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:border-blue-500/60 hover:text-white"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                            Edit
+                          </button>
+
+                          {deleteConfirmId === doc.id ? (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleDelete(doc)}
+                                aria-label={`Confirm delete ${doc.title}`}
+                                className="rounded-lg bg-rose-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-500"
+                              >
+                                Confirm
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setDeleteConfirmId(null)}
+                                className="rounded-lg border border-slate-700 px-2 py-1.5 text-xs text-slate-300 hover:text-white"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setDeleteConfirmId(doc.id)}
+                              aria-label={`Delete ${doc.title}`}
+                              className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-950/30 px-2.5 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-900/50"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Delete
+                            </button>
+                          )}
+                        </>
                       )}
                     </div>
                   </div>
@@ -1152,6 +1272,23 @@ export function AdminDashboard({
                   type="text"
                   value={editForm.tagsRaw}
                   onChange={(e) => setEditForm({ ...editForm, tagsRaw: e.target.value })}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="edit-external-url"
+                  className="mb-1 block text-xs font-medium text-slate-300"
+                >
+                  Google Drive Link / PDF URL (optional)
+                </label>
+                <input
+                  id="edit-external-url"
+                  type="url"
+                  value={editForm.externalUrl ?? ''}
+                  onChange={(e) => setEditForm({ ...editForm, externalUrl: e.target.value })}
+                  placeholder="https://drive.google.com/file/d/.../view"
                   className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white"
                 />
               </div>

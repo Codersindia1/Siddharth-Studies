@@ -5,6 +5,7 @@ import {
   getDocumentBlob,
   incrementDocumentDownloads,
 } from './storage/indexedDb';
+import { resolveExternalPdfUrls } from './utils/libraryLogic';
 import { Navbar } from './components/Navbar';
 import { HomePage } from './components/HomePage';
 import { PdfViewerPage } from './components/PdfViewerPage';
@@ -92,9 +93,32 @@ export default function App() {
 
   const handleDownloadDocument = async (doc: PdfDocumentMeta) => {
     try {
-      const blob = await getDocumentBlob(doc.id);
+      if (doc.externalUrl) {
+        const { downloadUrl } = resolveExternalPdfUrls(doc.externalUrl);
+        const anchor = document.createElement('a');
+        anchor.href = downloadUrl;
+        anchor.target = '_blank';
+        anchor.rel = 'noopener noreferrer';
+        anchor.download = doc.fileName.toLowerCase().endsWith('.pdf')
+          ? doc.fileName
+          : `${doc.fileName}.pdf`;
+        document.body.appendChild(anchor);
+        anchor.click();
+        document.body.removeChild(anchor);
+
+        const updated = await incrementDocumentDownloads(doc.id, doc);
+        if (updated) {
+          setDocuments((prev) =>
+            prev.map((item) => (item.id === updated.id ? updated : item))
+          );
+        }
+        setToastMessage(`Downloading "${doc.title}"`);
+        return;
+      }
+
+      const blob = await getDocumentBlob(doc.id, doc.staticPdfUrl);
       if (!blob) {
-        setToastMessage('Unable to locate PDF file in IndexedDB.');
+        setToastMessage('Unable to locate PDF file.');
         return;
       }
 
@@ -109,7 +133,7 @@ export default function App() {
       document.body.removeChild(anchor);
       window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
 
-      const updated = await incrementDocumentDownloads(doc.id);
+      const updated = await incrementDocumentDownloads(doc.id, doc);
       if (updated) {
         setDocuments((prev) =>
           prev.map((item) => (item.id === updated.id ? updated : item))
